@@ -1,56 +1,151 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Data Mining Dashboard</title>
-    <link rel="stylesheet" href="style.css">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Data Mining Dashboard - Prediction, Clustering & FP-Tree</title>
+    <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-
-<div class="nav">
-    <h2>Data Mining Dashboard - Prediction, Clustering & Tree</h2>
-</div>
-
-<div class="container">
-
-    <h3>Upload Dataset (CSV)</h3>
-
-    <form id="uploadForm">
-        <input type="file" id="csv_file" name="csv_file" accept=".csv" required>
-        <button type="submit">Upload & Analyze</button>
-    </form>
-
-    <div id="result"></div>
-
-    <hr>
-
-    <h2 class="section-title">Data Mining Dashboard</h2>
-
-    <div class="grid">
-
-        <div class="card">
-            <h3>🎯 Prediction</h3>
-            <p>Predictive modeling and forecasting</p>
-            <img src="/static/prediction_placeholder.png" class="plot-img" alt="Prediction">
-        </div>
-
-        <div class="card">
-            <h3>🔍 Clustering</h3>
-            <p>Customer segmentation and grouping</p>
-            <img src="/static/clustering_placeholder.png" class="plot-img" alt="Clustering">
-        </div>
-
-        <div class="card">
-            <h3>🌳 Tree</h3>
-            <p>Decision tree analysis and classification</p>
-            <img src="/static/tree_placeholder.png" class="plot-img" alt="Tree">
-        </div>
-
+    <div class="nav">
+        <h1>Data Mining Dashboard</h1>
+        <p>Prediction • Clustering • FP-Tree Analysis</p>
     </div>
 
-</div>
+    <div class="main-container">
+        <!-- TOP ACTION BAR -->
+        <div class="top-action-bar">
+            <div class="action-group">
+                <label class="action-label">Upload CSV</label>
+                <div class="upload-area" id="uploadArea">
+                    <input type="file" id="csv_file" accept=".csv" hidden>
+                    <div class="upload-content">
+                        <span class="upload-icon">📁</span>
+                        <span class="upload-text" id="uploadText">Drag & drop CSV or click to browse</span>
+                        <span class="file-name" id="fileName"></span>
+                    </div>
+                </div>
+            </div>
 
-<script src="scripts.js"></script>
+            <div class="action-group">
+                <label class="action-label">Operation</label>
+                <select id="mainOperation" class="operation-select">
+                    <option value="">Select Operation</option>
+                    <option value="prediction">Prediction</option>
+                    <option value="clustering">Clustering</option>
+                    <option value="fptree">FP-Tree</option>
+                </select>
+            </div>
 
+            <div class="action-group">
+                <label class="action-label">Secondary Operation</label>
+                <select id="secondaryOperation" class="operation-select" disabled>
+                    <option value="">Select main operation first</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- MIDDLE SECTION: TWO PANELS -->
+        <div class="middle-section">
+            <!-- LEFT PANEL: Attribute Selection -->
+            <div class="left-panel">
+                <div class="panel-header">
+                    <h3>📋 Attribute Selection</h3>
+                    <div class="panel-actions">
+                        <button class="btn-small" id="selectAll">Select All</button>
+                        <button class="btn-small" id="deselectAll">Deselect All</button>
+                    </div>
+                </div>
+                <div class="attribute-section">
+                    <div class="section-title">Input Features</div>
+                    <div id="inputFeatures" class="attribute-list">
+                        <div class="empty-state">Upload a CSV file to see attributes</div>
+                    </div>
+                </div>
+                <div class="attribute-section">
+                    <div class="section-title">Target Variable</div>
+                    <div id="targetVariable" class="attribute-list">
+                        <div class="empty-state">Select target column (optional)</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- RIGHT PANEL: Logs / Actions / Steps -->
+            <div class="right-panel">
+                <div class="panel-header">
+                    <h3>📊 Analysis Logs & Steps</h3>
+                    <button class="btn-small" id="clearLogs">Clear</button>
+                </div>
+                <div id="logPanel" class="log-panel">
+                    <div class="log-entry info">
+                        <span class="log-time">[Ready]</span>
+                        <span class="log-message">Waiting for CSV upload...</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- BOTTOM ACTION BAR -->
+        <div class="bottom-action-bar">
+            <button class="btn-primary btn-visualize" id="visualizeBtn" disabled>
+                <span>📈 Visualize</span>
+            </button>
+        </div>
+
+        <!-- VISUALIZATION AREA (Hidden by default, shown after visualize) -->
+        <div id="visualizationArea" class="visualization-area" style="display: none;">
+            <div class="panel-header">
+                <h3>📊 Visualization Results</h3>
+                <button class="btn-small" id="closeViz">Close</button>
+            </div>
+            
+            <div class="viz-container">
+                <!-- Left: Visualization Plot -->
+                <div class="viz-plot-section">
+                    <div id="visualizationContent" class="viz-content">
+                        <!-- Results will be displayed here -->
+                    </div>
+                </div>
+                
+                <!-- Right: Analysis Panel (Clustering) or Input Parameters (Prediction) -->
+                <div class="analysis-panel-container">
+                    <div class="analysis-panel" id="rightPanel">
+                        <!-- For Clustering: Analysis Panel -->
+                        <div id="clusteringAnalysisPanel">
+                            <div class="analysis-header">
+                                <h3>💡 AI Analysis</h3>
+                            </div>
+                            <div id="analysisContent" class="analysis-content">
+                                <div class="analysis-placeholder">
+                                    <p>Click "Analysis" button to generate AI-powered insights about your visualization.</p>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <!-- For Prediction: Input Parameters Panel -->
+                        <div id="predictionInputPanel" style="display: none;">
+                            <div class="analysis-header">
+                                <h3>📊 Prediction</h3>
+                            </div>
+                            <div id="inputParametersContent" class="input-parameters-content">
+                                <div class="input-params-placeholder">
+                                    <p>Select features and visualize to see input controls</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Analysis Button (only for clustering) -->
+                    <div class="analysis-button-container" id="analysisButtonContainer">
+                        <button class="btn-analysis" id="analysisBtn">
+                            <span>🤖 Analysis</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/scripts.js"></script>
 </body>
 </html>
