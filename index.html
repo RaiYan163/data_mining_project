@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Data Mining Dashboard</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="nav">
+    <h2>Data Mining Dashboard - Prediction, Clustering & Tree</h2>
+</div>
+
+<div class="container">
+
+    <h3>Upload Dataset (CSV)</h3>
+
+    <form id="uploadForm">
+        <input type="file" id="csv_file" name="csv_file" accept=".csv" required>
+        <button type="submit">Upload & Analyze</button>
+    </form>
+
+    <div id="result"></div>
+
+    <hr>
+
+    <h2 class="section-title">Data Mining Dashboard</h2>
+
+    <div class="grid">
+
+        <div class="card">
+            <h3>🎯 Prediction</h3>
+            <p>Predictive modeling and forecasting</p>
+            <img src="/static/prediction_placeholder.png" class="plot-img" alt="Prediction">
+        </div>
+
+        <div class="card">
+            <h3>🔍 Clustering</h3>
+            <p>Customer segmentation and grouping</p>
+            <img src="/static/clustering_placeholder.png" class="plot-img" alt="Clustering">
+        </div>
+
+        <div class="card">
+            <h3>🌳 Tree</h3>
+            <p>Decision tree analysis and classification</p>
+            <img src="/static/tree_placeholder.png" class="plot-img" alt="Tree">
+        </div>
+
+    </div>
+
+</div>
+
+<script src="scripts.js"></script>
+
+</body>
+</html>
