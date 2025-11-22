@@ -3,13 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Data Mining Dashboard - Prediction, Clustering & FP-Tree</title>
+    <title>Customer Behavior Analysis - Data Mining Dashboard</title>
     <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
     <div class="nav">
-        <h1>Data Mining Dashboard</h1>
-        <p>Prediction • Clustering • FP-Tree Analysis</p>
+        <h1>Customer Behavior Analysis</h1>
+        <p>Predictive Analytics • Customer Segmentation • Pattern Discovery</p>
     </div>
 
     <div class="main-container">
@@ -47,39 +47,38 @@
 
         <!-- MIDDLE SECTION: TWO PANELS -->
         <div class="middle-section">
-            <!-- LEFT PANEL: Attribute Selection -->
+            <!-- LEFT PANEL: Input Features Selection -->
             <div class="left-panel">
                 <div class="panel-header">
-                    <h3>📋 Attribute Selection</h3>
+                    <h3>📄 Input Features</h3>
                     <div class="panel-actions">
                         <button class="btn-small" id="selectAll">Select All</button>
                         <button class="btn-small" id="deselectAll">Deselect All</button>
                     </div>
                 </div>
-                <div class="attribute-section">
+                <div class="attribute-section attribute-section--left">
                     <div class="section-title">Input Features</div>
                     <div id="inputFeatures" class="attribute-list">
                         <div class="empty-state">Upload a CSV file to see attributes</div>
                     </div>
                 </div>
+            </div>
+
+            <!-- RIGHT PANEL: Output Features Selection -->
+            <div class="right-panel">
+                <div class="panel-header">
+                    <h3>📊 Output Features</h3>
+                </div>
                 <div class="attribute-section">
                     <div class="section-title">Target Variable</div>
                     <div id="targetVariable" class="attribute-list">
-                        <div class="empty-state">Select target column (optional)</div>
+                        <div class="empty-state">Select target column for prediction</div>
                     </div>
                 </div>
-            </div>
-
-            <!-- RIGHT PANEL: Logs / Actions / Steps -->
-            <div class="right-panel">
-                <div class="panel-header">
-                    <h3>📊 Analysis Logs & Steps</h3>
-                    <button class="btn-small" id="clearLogs">Clear</button>
-                </div>
-                <div id="logPanel" class="log-panel">
-                    <div class="log-entry info">
-                        <span class="log-time">[Ready]</span>
-                        <span class="log-message">Waiting for CSV upload...</span>
+                <div class="attribute-section" style="margin-top: 20px;">
+                    <div class="section-title">Selected Features</div>
+                    <div class="features-list" id="outputFeaturesList" style="padding: 10px;">
+                        <p style="color: #999; padding: 20px; text-align: center; font-size: 13px;">Selected features will appear here</p>
                     </div>
                 </div>
             </div>
@@ -142,6 +141,12 @@
                         </button>
                     </div>
                 </div>
+            </div>
+
+            <div class="visualization-footer">
+                <button class="btn-start-over" id="resetWorkflowBtn">
+                    🔄 Start Again
+                </button>
             </div>
         </div>
     </div>

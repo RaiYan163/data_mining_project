@@ -1,5 +1,5 @@
 // Global state
-const state = {
+const createInitialState = () => ({
     csvFile: null,
     columns: [],
     selectedInputFeatures: [],
@@ -8,8 +8,13 @@ const state = {
     secondaryOperation: null,
     logs: [],
     modelTrained: false,
-    trainingInProgress: false
-};
+    trainingInProgress: false,
+    lastSummary: null,
+    lastPrediction: undefined,
+    trainedModelMetrics: null
+});
+
+const state = createInitialState();
 
 // Secondary operation options
 const secondaryOperations = {
@@ -23,8 +28,7 @@ const secondaryOperations = {
     clustering: [
         { value: 'kmeans', text: 'K-Means' },
         { value: 'dbscan', text: 'DBSCAN' },
-        { value: 'hierarchical', text: 'Hierarchical Clustering' },
-        { value: 'gaussian_mixture', text: 'Gaussian Mixture' }
+        { value: 'hierarchical', text: 'Hierarchical Clustering' }
     ],
     fptree: [
         { value: 'frequent_itemsets', text: 'Frequent Itemsets' },
@@ -42,10 +46,9 @@ const mainOperationSelect = document.getElementById('mainOperation');
 const secondaryOperationSelect = document.getElementById('secondaryOperation');
 const inputFeaturesDiv = document.getElementById('inputFeatures');
 const targetVariableDiv = document.getElementById('targetVariable');
-const logPanel = document.getElementById('logPanel');
 const selectAllBtn = document.getElementById('selectAll');
 const deselectAllBtn = document.getElementById('deselectAll');
-const clearLogsBtn = document.getElementById('clearLogs');
+const outputFeaturesList = document.getElementById('outputFeaturesList');
 const visualizeBtn = document.getElementById('visualizeBtn');
 const visualizationArea = document.getElementById('visualizationArea');
 const visualizationContent = document.getElementById('visualizationContent');
@@ -56,11 +59,16 @@ const clusteringAnalysisPanel = document.getElementById('clusteringAnalysisPanel
 const predictionInputPanel = document.getElementById('predictionInputPanel');
 const analysisButtonContainer = document.getElementById('analysisButtonContainer');
 const inputParametersContent = document.getElementById('inputParametersContent');
+const resetWorkflowBtn = document.getElementById('resetWorkflowBtn');
 
 // Initialize
 document.addEventListener('DOMContentLoaded', () => {
     setupEventListeners();
-    addLog('Ready', 'System initialized. Upload a CSV to begin.', 'info');
+    updateFeaturesDisplay();
+    // Render attributes if columns already exist (e.g., after page refresh with state)
+    if (state.columns && state.columns.length > 0) {
+        renderAttributes();
+    }
 });
 
 function setupEventListeners() {
@@ -97,7 +105,7 @@ function setupEventListeners() {
     // Attribute selection buttons
     selectAllBtn.addEventListener('click', selectAllAttributes);
     deselectAllBtn.addEventListener('click', deselectAllAttributes);
-    clearLogsBtn.addEventListener('click', clearLogs);
+    // Tab switching removed - now using separate panels
     
     // Bottom action buttons
     visualizeBtn.addEventListener('click', handleVisualize);
@@ -121,6 +129,10 @@ function setupEventListeners() {
             </div>
         `;
     });
+
+    if (resetWorkflowBtn) {
+        resetWorkflowBtn.addEventListener('click', resetDashboard);
+    }
 }
 
 function handleFileSelect() {
@@ -133,6 +145,12 @@ function handleFileSelect() {
         
         addLog('Success', `File "${file.name}" uploaded successfully`, 'success');
         
+        // Close visualization when new file is uploaded
+        closeVisualization();
+        
+        // Clear output features display
+        updateFeaturesDisplay();
+        
         // Parse CSV to get columns (client-side preview)
         parseCSVPreview(file);
     }
@@ -141,16 +159,29 @@ function handleFileSelect() {
 function parseCSVPreview(file) {
     const reader = new FileReader();
     reader.onload = (e) => {
-        const text = e.target.result;
-        const lines = text.split('\n');
-        if (lines.length > 0) {
-            const headers = lines[0].split(',').map(h => h.trim());
-            state.columns = headers;
-            
-            addLog('Info', `Detected ${headers.length} columns: ${headers.join(', ')}`, 'info');
-            renderAttributes();
-            updateVisualizeButton();
+        try {
+            const text = e.target.result;
+            const lines = text.split('\n').filter(line => line.trim().length > 0);
+            if (lines.length > 0) {
+                const headers = lines[0].split(',').map(h => h.trim().replace(/^"|"$/g, ''));
+                state.columns = headers.filter(h => h.length > 0);
+                
+                console.log('Parsed columns:', state.columns);
+                addLog('Info', `Detected ${state.columns.length} columns: ${state.columns.join(', ')}`, 'info');
+                renderAttributes();
+                updateVisualizeButton();
+            } else {
+                console.error('CSV file appears to be empty');
+                addLog('Error', 'CSV file appears to be empty', 'error');
+            }
+        } catch (error) {
+            console.error('Error parsing CSV:', error);
+            addLog('Error', `Failed to parse CSV: ${error.message}`, 'error');
         }
+    };
+    reader.onerror = (error) => {
+        console.error('FileReader error:', error);
+        addLog('Error', 'Failed to read CSV file', 'error');
     };
     reader.readAsText(file);
 }
@@ -158,17 +189,27 @@ function parseCSVPreview(file) {
 function renderAttributes() {
     // Render input features
     inputFeaturesDiv.innerHTML = '';
-    state.columns.forEach((col, index) => {
-        const item = createAttributeItem(col, index, 'input');
-        inputFeaturesDiv.appendChild(item);
-    });
+    
+    if (!state.columns || state.columns.length === 0) {
+        inputFeaturesDiv.innerHTML = '<div class="empty-state">Upload a CSV file to see attributes</div>';
+    } else {
+        state.columns.forEach((col, index) => {
+            const item = createAttributeItem(col, index, 'input');
+            inputFeaturesDiv.appendChild(item);
+        });
+    }
     
     // Render target variables
     targetVariableDiv.innerHTML = '';
-    state.columns.forEach((col, index) => {
-        const item = createAttributeItem(col, index, 'target');
-        targetVariableDiv.appendChild(item);
-    });
+    
+    if (!state.columns || state.columns.length === 0) {
+        targetVariableDiv.innerHTML = '<div class="empty-state">Upload a CSV file to see attributes</div>';
+    } else {
+        state.columns.forEach((col, index) => {
+            const item = createAttributeItem(col, index, 'target');
+            targetVariableDiv.appendChild(item);
+        });
+    }
 }
 
 function createAttributeItem(colName, index, type) {
@@ -183,6 +224,9 @@ function createAttributeItem(colName, index, type) {
     checkbox.dataset.colName = colName;
     
     checkbox.addEventListener('change', () => {
+        // Close visualization when attributes change
+        closeVisualization();
+        
         if (type === 'input') {
             // For Clustering: enforce 2-attribute limit
             if (state.mainOperation === 'clustering') {
@@ -202,12 +246,14 @@ function createAttributeItem(colName, index, type) {
                         disableUnselectedAttributes();
                         addLog('Info', 'Exactly 2 attributes selected for clustering', 'success');
                     }
+                    updateFeaturesDisplay();
                 } else {
                     state.selectedInputFeatures = state.selectedInputFeatures.filter(c => c !== colName);
                     div.classList.remove('selected');
                     
                     // Re-enable all checkboxes when going below 2
                     enableAllAttributes();
+                    updateFeaturesDisplay();
                 }
             } else if (state.mainOperation === 'prediction') {
                 // For Prediction: max 3 attributes
@@ -227,12 +273,14 @@ function createAttributeItem(colName, index, type) {
                         disableUnselectedAttributes();
                         addLog('Info', 'Maximum 3 attributes selected for prediction', 'success');
                     }
+                    updateFeaturesDisplay();
                 } else {
                     state.selectedInputFeatures = state.selectedInputFeatures.filter(c => c !== colName);
                     div.classList.remove('selected');
                     
                     // Re-enable all checkboxes when going below 3
                     enableAllAttributes();
+                    updateFeaturesDisplay();
                 }
             } else {
                 // For FP-Tree: no limit
@@ -243,12 +291,14 @@ function createAttributeItem(colName, index, type) {
                 state.selectedInputFeatures = state.selectedInputFeatures.filter(c => c !== colName);
                 div.classList.remove('selected');
                 }
+                updateFeaturesDisplay();
             }
             addLog('Info', `${checkbox.checked ? 'Selected' : 'Deselected'} input feature: ${colName}`, 'info');
         } else {
             state.selectedTarget = colName;
             div.classList.add('selected');
             addLog('Info', `Selected target variable: ${colName}`, 'info');
+            updateFeaturesDisplay();
         }
         updateVisualizeButton();
     });
@@ -271,14 +321,21 @@ function createAttributeItem(colName, index, type) {
 }
 
 function selectAllAttributes() {
+    // Close visualization when changing selection
+    closeVisualization();
+    
     const checkboxes = inputFeaturesDiv.querySelectorAll('.attribute-checkbox');
     checkboxes.forEach(cb => {
         cb.checked = true;
         cb.dispatchEvent(new Event('change'));
     });
+    updateFeaturesDisplay();
 }
 
 function deselectAllAttributes() {
+    // Close visualization when deselecting all
+    closeVisualization();
+    
     const checkboxes = inputFeaturesDiv.querySelectorAll('.attribute-checkbox');
     checkboxes.forEach(cb => {
         cb.checked = false;
@@ -298,6 +355,9 @@ function deselectAllAttributes() {
     state.selectedTarget = null;
     enableAllAttributes();
     updateVisualizeButton();
+    
+    // Update output features display to clear it
+    updateFeaturesDisplay();
 }
 
 function disableUnselectedAttributes() {
@@ -357,32 +417,8 @@ function handleMainOperationChange(e) {
     
     // Reset to original state when operation changes
     if (value) {
-        // Close visualization area if open
-        visualizationArea.style.display = 'none';
-        
-        // Clear visualization content
-        visualizationContent.innerHTML = '';
-        
-        // Reset analysis panel
-        analysisContent.innerHTML = `
-            <div class="analysis-placeholder">
-                <p>Click "Analysis" button to generate AI-powered insights about your visualization.</p>
-            </div>
-        `;
-        
-        // Reset input parameters panel
-        inputParametersContent.innerHTML = `
-            <div class="input-params-placeholder">
-                <p>Select features and visualize to see input controls</p>
-            </div>
-        `;
-        
-        // Reset training state
-        state.modelTrained = false;
-        state.trainingInProgress = false;
-        
-        // Reset panel visibility
-        setupClusteringAnalysisPanel();
+        // Close visualization area
+        closeVisualization();
         
         // Clear all selections
         deselectAllAttributes();
@@ -393,7 +429,9 @@ function handleMainOperationChange(e) {
         addLog('Info', `Selected operation: ${value.toUpperCase()}`, 'info');
         
         // Show/Hide Target Variable section based on operation
-        const targetSection = document.querySelector('.attribute-section:last-child');
+        const targetSection = document.querySelector('#targetVariable') 
+            ? document.querySelector('#targetVariable').closest('.attribute-section') 
+            : null;
         if (value === 'clustering' || value === 'fptree') {
             // Hide target variable for unsupervised methods
             targetSection.style.display = 'none';
@@ -403,7 +441,7 @@ function handleMainOperationChange(e) {
                 addLog('Info', 'Clustering is unsupervised - no target variable needed', 'info');
                 showToast('📌 Clustering: Select exactly 2 attributes', 'info');
             }
-        } else {
+        } else if (targetSection) {
             // Show target variable for supervised methods (prediction)
             targetSection.style.display = 'block';
             addLog('Info', 'Select up to 3 input features and 1 target variable for prediction', 'info');
@@ -427,8 +465,12 @@ function handleMainOperationChange(e) {
         secondaryOperationSelect.innerHTML = '<option value="">Select main operation first</option>';
         enableAllAttributes();
         // Show target section by default
-        const targetSection = document.querySelector('.attribute-section:last-child');
-        targetSection.style.display = 'block';
+        const targetSection = document.querySelector('#targetVariable') 
+            ? document.querySelector('#targetVariable').closest('.attribute-section') 
+            : null;
+        if (targetSection) {
+            targetSection.style.display = 'block';
+        }
     }
     
     updateVisualizeButton();
@@ -437,6 +479,12 @@ function handleMainOperationChange(e) {
 function handleSecondaryOperationChange(e) {
     const value = e.target.value;
     state.secondaryOperation = value;
+    
+    // Close visualization when method changes
+    closeVisualization();
+    
+    // Clear output features display
+    updateFeaturesDisplay();
     
     if (value) {
         const selectedText = e.target.options[e.target.selectedIndex].text;
@@ -448,7 +496,7 @@ function handleSecondaryOperationChange(e) {
 
 function updateVisualizeButton() {
     const hasFile = state.csvFile !== null;
-    const hasOperation = state.mainOperation !== null && state.secondaryOperation !== null;
+    const hasOperation = Boolean(state.mainOperation) && Boolean(state.secondaryOperation);
     
     let hasValidFeatures = false;
     
@@ -477,85 +525,194 @@ function updateVisualizeButton() {
     }
 }
 
+// Update features display in right panel
+function updateFeaturesDisplay() {
+    outputFeaturesList.innerHTML = '';
+    
+    // Show ONLY currently selected input features (strict display)
+    if (state.selectedInputFeatures && state.selectedInputFeatures.length > 0) {
+        state.selectedInputFeatures.forEach((feature, index) => {
+            const featureItem = document.createElement('div');
+            featureItem.className = 'feature-item input-feature';
+            featureItem.innerHTML = `
+                <span class="feature-name">${feature}</span>
+                <span class="feature-type">Input ${index + 1}</span>
+            `;
+            outputFeaturesList.appendChild(featureItem);
+        });
+    }
+    
+    // Show ONLY currently selected target variable
+    if (state.selectedTarget) {
+        const targetItem = document.createElement('div');
+        targetItem.className = 'feature-item output-feature';
+        targetItem.innerHTML = `
+            <span class="feature-name">${state.selectedTarget}</span>
+            <span class="feature-type">Target Variable</span>
+        `;
+        outputFeaturesList.appendChild(targetItem);
+    }
+    
+    // Empty state message if nothing selected
+    if (outputFeaturesList.children.length === 0) {
+        outputFeaturesList.innerHTML = '<p style="color: #999; padding: 20px; text-align: center; font-size: 13px;">Select features to see them here</p>';
+    }
+}
+
+// Keep addLog for console/debugging but don't display in UI
 function addLog(time, message, type = 'info') {
-    const entry = document.createElement('div');
-    entry.className = `log-entry ${type}`;
-    
-    const timeSpan = document.createElement('span');
-    timeSpan.className = 'log-time';
-    timeSpan.textContent = `[${time}]`;
-    
-    const messageSpan = document.createElement('span');
-    messageSpan.className = 'log-message';
-    messageSpan.textContent = message;
-    
-    entry.appendChild(timeSpan);
-    entry.appendChild(messageSpan);
-    
-    logPanel.appendChild(entry);
-    logPanel.scrollTop = logPanel.scrollHeight;
-    
-    state.logs.push({ time, message, type });
+    // Just log to console for debugging
+    console.log(`[${time}] ${message}`);
+    if (state.logs) {
+        state.logs.push({ time, message, type });
+    }
 }
 
-function clearLogs() {
-    logPanel.innerHTML = '';
-    state.logs = [];
-    addLog('Ready', 'Logs cleared', 'info');
-}
-
-function handleAnalysis() {
-    addLog('Info', 'Requesting AI analysis...', 'info');
+async function handleAnalysis() {
+    if (!state.secondaryOperation) {
+        showToast('❌ Select a clustering method before analysis', 'error');
+        addLog('Error', 'Analysis requires a clustering method', 'error');
+        return;
+    }
     
-    // Show loading state
+    addLog('Info', 'Requesting clustering analysis...', 'info');
+    
+    // Disable analysis button during processing and show loading state
+    analysisBtn.disabled = true;
+    analysisBtn.style.opacity = '0.6';
+    const originalAnalysisBtnContent = analysisBtn.innerHTML;
+    analysisBtn.innerHTML = '<span>⏳ Analyzing...</span>';
+    
+    // Show loading state with spinner
     analysisContent.innerHTML = `
         <div class="analysis-loading">
-            <p style="font-size: 16px; margin-bottom: 15px;">🤖 Generating AI Analysis</p>
-            <p>Analyzing your ${state.mainOperation} results</p>
+            <div class="spinner"></div>
+            <p style="font-size: 16px; margin: 20px 0 10px 0; font-weight: 600; color: #667eea;">
+                🤖 Analyzing Clusters
+            </p>
+            <p style="color: #666; font-size: 14px;">Computing clustering metrics and insights...</p>
+            <div class="loading-steps-vertical">
+                <div class="loading-step-item">
+                    <span class="step-icon-small">⏳</span>
+                    <span class="step-text-small">Calculating Silhouette Score...</span>
+                </div>
+                <div class="loading-step-item">
+                    <span class="step-icon-small">⏳</span>
+                    <span class="step-text-small">Computing Davies-Bouldin Index...</span>
+                </div>
+                <div class="loading-step-item">
+                    <span class="step-icon-small">⏳</span>
+                    <span class="step-text-small">Generating cluster summaries...</span>
+                </div>
+                <div class="loading-step-item">
+                    <span class="step-icon-small">⏳</span>
+                    <span class="step-text-small">Preparing insights...</span>
+                </div>
+            </div>
         </div>
     `;
     
-    // Prepare analysis request data
-    const analysisData = {
-        operation: state.mainOperation,
-        method: state.secondaryOperation,
-        features: state.selectedInputFeatures,
-        target: state.selectedTarget,
-        dataInfo: {
-            filename: state.csvFile ? state.csvFile.name : 'unknown',
-            numRows: state.columns.length > 0 ? 'loaded' : 'unknown'
+    try {
+        // Prepare form data
+        const formData = new FormData();
+        formData.append('csv_file', state.csvFile);
+        formData.append('method', state.secondaryOperation);
+        formData.append('input_features', JSON.stringify(state.selectedInputFeatures));
+        
+        // Send to backend for analysis
+        const response = await fetch('/analyze', {
+            method: 'POST',
+            body: formData
+        });
+        
+        const data = await response.json();
+        
+        if (data.status === 'success') {
+            displayClusteringAnalysis(data);
+            addLog('Success', 'Clustering analysis generated', 'success');
+        } else {
+            addLog('Error', data.message || 'Analysis failed', 'error');
+            analysisContent.innerHTML = `
+                <div class="analysis-placeholder">
+                    <p style="color: #e74c3c;">❌ ${data.message || 'Failed to generate analysis'}</p>
+                </div>
+            `;
         }
-    };
-    
-    // TODO: Replace with actual API call
-    // For now, show placeholder analysis after 2 seconds
-    setTimeout(() => {
-        displayPlaceholderAnalysis();
-        addLog('Success', 'AI analysis generated', 'success');
-    }, 2000);
-    
-    // Future API call structure:
-    /*
-    fetch('/analyze', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(analysisData)
-    })
-    .then(res => res.json())
-    .then(data => {
-        displayAnalysis(data.analysis);
-        addLog('Success', 'AI analysis generated', 'success');
-    })
-    .catch(err => {
+    } catch (err) {
         console.error(err);
         addLog('Error', 'Failed to generate analysis', 'error');
         analysisContent.innerHTML = `
             <div class="analysis-placeholder">
-                <p style="color: #e74c3c;">❌ Failed to generate analysis. Please try again.</p>
+                <p style="color: #e74c3c;">❌ Failed to connect to backend. Make sure the server is running.</p>
             </div>
         `;
-    });
-    */
+    } finally {
+        // Re-enable analysis button and restore content
+        analysisBtn.disabled = false;
+        analysisBtn.style.opacity = '1';
+        analysisBtn.innerHTML = '<span>🤖 Analysis</span>';
+    }
+}
+
+function displayClusteringAnalysis(data) {
+    const methodName = data.method.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
+    const metrics = data.metrics;
+    const summary = data.summary;
+    
+    let analysisHTML = `
+        <div class="analysis-result">
+            <h4>📊 ${methodName} Clustering Analysis</h4>
+            <p><strong>Features:</strong> ${data.features.join(', ')}</p>
+            <p><strong>Total Samples:</strong> ${data.n_samples}</p>
+            <p><strong>Clusters Found:</strong> ${data.n_clusters}</p>
+    `;
+    
+    // Add metrics if available
+    if (metrics) {
+        analysisHTML += `<hr style="margin: 15px 0; border: none; border-top: 1px solid #e0e7ff;">`;
+        analysisHTML += `<p style="margin-top: 15px;"><strong>📈 Quality Metrics:</strong></p>`;
+        analysisHTML += `<ul style="margin: 10px 0; padding-left: 25px; font-size: 13px;">`;
+        
+        if (metrics.silhouette_score !== null && metrics.silhouette_score !== undefined) {
+            const silScore = metrics.silhouette_score;
+            const silQuality = silScore > 0.5 ? '✅ Good' : silScore > 0.25 ? '⚠️ Fair' : '❌ Poor';
+            analysisHTML += `<li><strong>Silhouette Score:</strong> ${silScore.toFixed(3)} ${silQuality}</li>`;
+        }
+        
+        if (metrics.davies_bouldin_score !== null && metrics.davies_bouldin_score !== undefined) {
+            const dbScore = metrics.davies_bouldin_score;
+            const dbQuality = dbScore < 1.0 ? '✅ Good' : dbScore < 2.0 ? '⚠️ Fair' : '❌ Poor';
+            analysisHTML += `<li><strong>Davies-Bouldin Index:</strong> ${dbScore.toFixed(3)} ${dbQuality}</li>`;
+        }
+        
+        if (metrics.calinski_harabasz_score !== null && metrics.calinski_harabasz_score !== undefined) {
+            analysisHTML += `<li><strong>Calinski-Harabasz Index:</strong> ${metrics.calinski_harabasz_score.toFixed(2)}</li>`;
+        }
+        
+        if (metrics.n_noise && metrics.n_noise > 0) {
+            analysisHTML += `<li><strong>Noise Points:</strong> ${metrics.n_noise}</li>`;
+        }
+        
+        analysisHTML += `</ul>`;
+    }
+    
+    // Add AI-powered analysis from Gemini
+    if (data.ai_analysis) {
+        analysisHTML += `<hr style="margin: 15px 0; border: none; border-top: 1px solid #e0e7ff;">`;
+        analysisHTML += `<div style="margin-top: 15px;">`;
+        analysisHTML += `<h4 style="color: #667eea; margin-bottom: 10px;">🤖 AI-Powered Insights</h4>`;
+        analysisHTML += `<div style="background: #f8f9fc; padding: 15px; border-radius: 8px; border-left: 4px solid #667eea;">`;
+        analysisHTML += data.ai_analysis;
+        analysisHTML += `</div></div>`;
+    }
+    
+    analysisHTML += `</div>`;
+    
+    analysisContent.innerHTML = analysisHTML;
+    
+    // Don't store summary - output features should only show current selections
+    // state.lastSummary = summary;
+    // updateFeaturesDisplay();
 }
 
 function displayPlaceholderAnalysis() {
@@ -676,7 +833,7 @@ function setupPredictionInputPanel() {
     }
 }
 
-function showInputFieldsAfterTraining() {
+function showInputFieldsAfterTraining(metrics) {
     // Generate input fields based on number of features (only after training)
     const numFeatures = state.selectedInputFeatures.length;
     let inputHTML = `
@@ -684,7 +841,64 @@ function showInputFieldsAfterTraining() {
             <div class="training-status" style="margin-bottom: 20px;">
                 <p style="color: #22c55e; font-weight: 600; font-size: 14px;">✅ Model trained successfully!</p>
             </div>
-            
+    `;
+    
+    // Add model performance metrics
+    if (metrics) {
+        inputHTML += `
+            <div class="model-metrics" style="margin-bottom: 20px; padding: 15px; background: #f0f9ff; border-radius: 8px; border-left: 4px solid #667eea;">
+                <h4 style="font-size: 14px; color: #667eea; margin-bottom: 12px; font-weight: 600;">📊 Model Performance Metrics</h4>
+        `;
+        
+        // Display metrics based on model type
+        if (metrics.type === 'regression') {
+            inputHTML += `
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 13px;">
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">R² Score (Test)</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${(metrics.test_r2 * 100).toFixed(1)}%</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">RMSE</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${metrics.test_rmse.toFixed(2)}</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">MAE</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${metrics.test_mae.toFixed(2)}</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">Train Size</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${metrics.train_size}</p>
+                    </div>
+                </div>
+            `;
+        } else if (metrics.type === 'classification') {
+            inputHTML += `
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 13px;">
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">Accuracy</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${(metrics.test_accuracy * 100).toFixed(1)}%</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">Precision</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${(metrics.test_precision * 100).toFixed(1)}%</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">Recall</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${(metrics.test_recall * 100).toFixed(1)}%</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">F1-Score</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${(metrics.test_f1 * 100).toFixed(1)}%</p>
+                    </div>
+                </div>
+            `;
+        }
+        
+        inputHTML += `</div>`;
+    }
+    
+    inputHTML += `
             <div class="workflow-message" style="margin-bottom: 15px;">
                 <p style="font-size: 15px; color: #667eea; font-weight: 600; margin-bottom: 8px;">🔮 Step 2: Make Prediction</p>
                 <p style="color: #666; font-size: 14px;">Enter values for the input features below.</p>
@@ -727,14 +941,70 @@ function showInputFieldsAfterTraining() {
     }
 }
 
-function showPredictionResult(predictionValue) {
+function showPredictionResult(predictionValue, metrics) {
     const numFeatures = state.selectedInputFeatures.length;
     let inputHTML = `
         <div class="prediction-workflow">
             <div class="training-status" style="margin-bottom: 20px;">
                 <p style="color: #22c55e; font-weight: 600; font-size: 14px;">✅ Model trained successfully!</p>
             </div>
-            
+    `;
+    
+    // Keep showing metrics after prediction
+    if (metrics) {
+        inputHTML += `
+            <div class="model-metrics" style="margin-bottom: 20px; padding: 15px; background: #f0f9ff; border-radius: 8px; border-left: 4px solid #667eea;">
+                <h4 style="font-size: 14px; color: #667eea; margin-bottom: 12px; font-weight: 600;">📊 Model Performance Metrics</h4>
+        `;
+        
+        if (metrics.type === 'regression') {
+            inputHTML += `
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 13px;">
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">R² Score (Test)</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${(metrics.test_r2 * 100).toFixed(1)}%</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">RMSE</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${metrics.test_rmse.toFixed(2)}</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">MAE</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${metrics.test_mae.toFixed(2)}</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">Train Size</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${metrics.train_size}</p>
+                    </div>
+                </div>
+            `;
+        } else if (metrics.type === 'classification') {
+            inputHTML += `
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; font-size: 13px;">
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">Accuracy</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${(metrics.test_accuracy * 100).toFixed(1)}%</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">Precision</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${(metrics.test_precision * 100).toFixed(1)}%</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">Recall</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${(metrics.test_recall * 100).toFixed(1)}%</p>
+                    </div>
+                    <div style="padding: 8px; background: white; border-radius: 6px;">
+                        <p style="color: #666; margin: 0 0 4px 0;">F1-Score</p>
+                        <p style="font-weight: 700; color: #667eea; margin: 0; font-size: 16px;">${(metrics.test_f1 * 100).toFixed(1)}%</p>
+                    </div>
+                </div>
+            `;
+        }
+        
+        inputHTML += `</div>`;
+    }
+    
+    inputHTML += `
             <div class="workflow-message" style="margin-bottom: 15px;">
                 <p style="font-size: 15px; color: #667eea; font-weight: 600; margin-bottom: 8px;">🔮 Make Another Prediction</p>
                 <p style="color: #666; font-size: 14px;">Enter new values to make another prediction.</p>
@@ -802,12 +1072,136 @@ function setupClusteringAnalysisPanel() {
     analysisButtonContainer.style.display = 'block';
 }
 
+function closeVisualization() {
+    // Hide visualization area
+    visualizationArea.style.display = 'none';
+    if (resetWorkflowBtn) {
+        resetWorkflowBtn.style.display = 'none';
+    }
+    
+    // Clear visualization content
+    visualizationContent.innerHTML = '';
+    
+    // Clear prediction and clustering results from state
+    state.lastPrediction = undefined;
+    state.lastSummary = null;
+    state.modelTrained = false;
+    state.trainedModelMetrics = null;
+    
+    // Reset analysis panel
+    analysisContent.innerHTML = `
+        <div class="analysis-placeholder">
+            <p>Click "Analysis" button to generate AI-powered insights about your visualization.</p>
+        </div>
+    `;
+    
+    // Reset input parameters panel
+    inputParametersContent.innerHTML = `
+        <div class="input-params-placeholder">
+            <p>Select features and visualize to see input controls</p>
+        </div>
+    `;
+    
+    // Reset training state
+    state.modelTrained = false;
+    state.trainingInProgress = false;
+    
+    // Reset panel visibility
+    setupClusteringAnalysisPanel();
+}
+
+function resetDashboard() {
+    Object.assign(state, createInitialState());
+    
+    // Reset file input
+    csvFileInput.value = '';
+    fileName.textContent = '';
+    fileName.classList.remove('active');
+    uploadText.style.display = 'block';
+    
+    // Reset selects
+    mainOperationSelect.value = '';
+    secondaryOperationSelect.disabled = true;
+    secondaryOperationSelect.innerHTML = '<option value="">Select main operation first</option>';
+    
+    // Reset feature panels
+    inputFeaturesDiv.innerHTML = '<div class="empty-state">Upload a CSV file to see attributes</div>';
+    targetVariableDiv.innerHTML = '<div class="empty-state">Select target column for prediction</div>';
+    const targetSection = document.querySelector('#targetVariable')
+        ? document.querySelector('#targetVariable').closest('.attribute-section')
+        : null;
+    if (targetSection) {
+        targetSection.style.display = 'block';
+    }
+    
+    // Hide visualization + reset states
+    closeVisualization();
+    analysisButtonContainer.style.display = 'none';
+    predictionInputPanel.style.display = 'none';
+    clusteringAnalysisPanel.style.display = 'block';
+    
+    updateFeaturesDisplay();
+    updateVisualizeButton();
+    
+    showToast('🔄 Workspace cleared. Upload a CSV to start again.', 'info');
+    addLog('Info', 'Dashboard reset', 'info');
+}
+
+function showVisualizationLoading() {
+    // Show visualization area with loading state
+    visualizationArea.style.display = 'block';
+    if (resetWorkflowBtn) {
+        resetWorkflowBtn.style.display = 'none';
+    }
+    
+    const operationName = state.mainOperation ? state.mainOperation.charAt(0).toUpperCase() + state.mainOperation.slice(1) : 'Processing';
+    const methodName = state.secondaryOperation ? state.secondaryOperation.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase()) : '';
+    
+    visualizationContent.innerHTML = `
+        <div class="visualization-loading">
+            <div class="loading-spinner-large"></div>
+            <h3 style="margin-top: 30px; color: #667eea; font-size: 22px; font-weight: 600;">
+                Processing ${operationName}...
+            </h3>
+            <p style="margin-top: 15px; color: #666; font-size: 15px;">
+                ${methodName ? `Running ${methodName} algorithm` : 'Analyzing your data'}
+            </p>
+            <div class="loading-steps">
+                <div class="loading-step">
+                    <div class="step-dot active"></div>
+                    <div class="step-label">Loading data</div>
+                </div>
+                <div class="loading-step">
+                    <div class="step-dot active"></div>
+                    <div class="step-label">Preprocessing</div>
+                </div>
+                <div class="loading-step">
+                    <div class="step-dot active"></div>
+                    <div class="step-label">Computing</div>
+                </div>
+                <div class="loading-step">
+                    <div class="step-dot"></div>
+                    <div class="step-label">Generating plot</div>
+                </div>
+            </div>
+            <p style="margin-top: 25px; color: #999; font-size: 13px;">
+                This may take a few seconds...
+            </p>
+        </div>
+    `;
+    
+    // Scroll to visualization area
+    visualizationArea.scrollIntoView({ behavior: 'smooth' });
+}
+
 async function handleTrain() {
     if (state.trainingInProgress || state.modelTrained) {
         return;
     }
     
     addLog('Info', 'Starting model training...', 'info');
+    addLog('Info', '🔄 Preprocessing training data...', 'info');
+    addLog('Info', '🔄 Training model...', 'info');
     state.trainingInProgress = true;
     
     // Show loading state in the panel
@@ -832,9 +1226,10 @@ async function handleTrain() {
         
         if (data.status === 'success') {
             state.modelTrained = true;
+            state.trainedModelMetrics = data.metrics; // Store metrics for later use
             
-            // Show input fields now that training is done
-            showInputFieldsAfterTraining();
+            // Show input fields now that training is done with metrics
+            showInputFieldsAfterTraining(data.metrics);
             
             addLog('Success', 'Model trained successfully! Ready for prediction.', 'success');
             showToast('✅ Model trained successfully!', 'success');
@@ -973,8 +1368,11 @@ async function handlePredict() {
         const data = await response.json();
         
         if (data.status === 'success' && data.prediction !== undefined) {
-            // Show result in the panel
-            showPredictionResult(data.prediction);
+            // Store prediction for output features tab
+            state.lastPrediction = data.prediction;
+            
+            // Show result in the panel with stored metrics
+            showPredictionResult(data.prediction, state.trainedModelMetrics);
             
             // Update visualization with prediction point
             if (data.plot_path) {
@@ -986,6 +1384,8 @@ async function handlePredict() {
             
             addLog('Success', `Prediction: ${data.prediction.toFixed(2)}`, 'success');
             showToast('✅ Prediction complete!', 'success');
+            // Don't update features display - keep it showing only current selections
+            // updateFeaturesDisplay();
         } else {
             addLog('Error', data.message || 'Prediction failed', 'error');
             showToast('❌ Prediction failed', 'error');
@@ -1113,6 +1513,12 @@ function hidePredictionLoading() {
 }
 
 function handleVisualize() {
+    if (!state.secondaryOperation) {
+        addLog('Error', 'Please select a method before visualizing', 'error');
+        showToast('❌ Please select a method first', 'error');
+        return;
+    }
+    
     // Final validation for clustering
     if (state.mainOperation === 'clustering' && state.selectedInputFeatures.length !== 2) {
         addLog('Error', 'Clustering requires exactly 2 attributes', 'error');
@@ -1153,6 +1559,15 @@ function handleVisualize() {
         }
     }
     
+    // Show loading state
+    showVisualizationLoading();
+    
+    // Disable visualize button during processing and show loading state
+    visualizeBtn.disabled = true;
+    visualizeBtn.style.opacity = '0.6';
+    const originalBtnContent = visualizeBtn.innerHTML;
+    visualizeBtn.innerHTML = '<span>⏳ Processing...</span>';
+    
     // Prepare form data
     const formData = new FormData();
     formData.append('csv_file', state.csvFile);
@@ -1161,6 +1576,21 @@ function handleVisualize() {
     formData.append('input_features', JSON.stringify(state.selectedInputFeatures));
     formData.append('target', state.selectedTarget || '');
     
+    // Debug log to verify method is being sent correctly
+    console.log('📤 Sending to backend:', {
+        operation: state.mainOperation,
+        method: state.secondaryOperation,
+        features: state.selectedInputFeatures
+    });
+    
+    // Add loading log
+    if (state.mainOperation === 'clustering') {
+        addLog('Info', '🔄 Preprocessing data (scaling, removing NaN)...', 'info');
+        addLog('Info', `🔄 Running ${state.secondaryOperation.toUpperCase()} algorithm...`, 'info');
+        addLog('Info', '🔄 Calculating quality metrics...', 'info');
+        addLog('Info', '🔄 Generating visualization...', 'info');
+    }
+    
     // Send to backend
     fetch('/upload', {
         method: 'POST',
@@ -1168,6 +1598,10 @@ function handleVisualize() {
     })
     .then(res => res.json())
     .then(data => {
+        // Re-enable button and restore content
+        visualizeBtn.disabled = false;
+        visualizeBtn.style.opacity = '1';
+        visualizeBtn.innerHTML = '<span>📈 Visualize</span>';
         if (data.status === 'success') {
             addLog('Success', data.message, 'success');
             
@@ -1196,9 +1630,11 @@ function handleVisualize() {
                     <strong>Blue points:</strong> Actual data | <strong>Red circle:</strong> Prediction`;
             }
             
+            // Add cache-busting timestamp to force browser to reload the image
+            const cacheBuster = `?t=${new Date().getTime()}`;
             visualizationContent.innerHTML = `
                 <h3>Results</h3>
-                <img src="${data.plot}" alt="Visualization" id="predictionPlot">
+                <img src="${data.plot}${cacheBuster}" alt="Visualization" id="predictionPlot">
                 <div style="margin-top: 20px; padding: 15px; background: #f8f9fc; border-radius: 8px; border-left: 4px solid #667eea;">
                     <p style="margin: 0; color: #2c3e50; font-size: 14px; line-height: 1.8;">
                         ${explanation}
@@ -1218,6 +1654,9 @@ function handleVisualize() {
             }
             
             visualizationArea.scrollIntoView({ behavior: 'smooth' });
+            if (resetWorkflowBtn) {
+                resetWorkflowBtn.style.display = 'inline-flex';
+            }
         } else {
             addLog('Error', data.message, 'error');
         }
@@ -1226,7 +1665,12 @@ function handleVisualize() {
         console.error(err);
         addLog('Error', 'Failed to process request. Backend may not be running.', 'error');
         
-        // Show placeholder visualization anyway
+        // Re-enable button and restore content
+        visualizeBtn.disabled = false;
+        visualizeBtn.style.opacity = '1';
+        visualizeBtn.innerHTML = '<span>📈 Visualize</span>';
+        
+        // Show error visualization
         visualizationContent.innerHTML = `
             <h3>Frontend Preview (Backend Not Connected)</h3>
             <div style="padding: 40px; background: #f8f9fc; border-radius: 8px; text-align: center;">
@@ -1244,5 +1688,8 @@ function handleVisualize() {
         `;
         visualizationArea.style.display = 'block';
         visualizationArea.scrollIntoView({ behavior: 'smooth' });
+        if (resetWorkflowBtn) {
+            resetWorkflowBtn.style.display = 'inline-flex';
+        }
     });
 }

@@ -5,12 +5,18 @@ matplotlib.use('Agg')  # Use non-interactive backend to avoid tkinter errors
 import matplotlib.pyplot as plt
 import os
 from csv_parser import parse_csv
+from clustering import perform_clustering, generate_cluster_summary
+from prediction import perform_prediction, make_single_prediction, get_model_interpretation
+from gemini_analyzer import analyze_clustering_with_gemini, analyze_prediction_with_gemini, format_analysis_for_frontend
 
 app = Flask(__name__, static_folder='static')
 
 # Create static directory if it doesn't exist
 if not os.path.exists('static'):
     os.makedirs('static')
+
+# Global storage for trained models (in production, use Redis or database)
+trained_models = {}
 
 # ---------- PRE-GENERATE PLACEHOLDER DASHBOARD CHARTS ----------
 def generate_placeholder_plots():
@@ -102,6 +108,9 @@ def upload():
     input_features_str = request.form.get("input_features", "[]")
     target = request.form.get("target", "")
     
+    # Debug logging to verify method parameter
+    print(f"📥 Backend received: operation={operation}, method={method}, features={input_features_str}")
+    
     try:
         input_features = json.loads(input_features_str) if input_features_str else []
     except:
@@ -125,7 +134,7 @@ def upload():
 
 @app.route("/train", methods=["POST"])
 def train():
-    """Handle model training request"""
+    """Handle model training request using prediction module"""
     file = request.files.get("csv_file")
     
     if not file:
@@ -152,48 +161,45 @@ def train():
     if target not in df.columns:
         return jsonify({"status": "error", "message": "Target variable not found in CSV"}), 400
     
-    # Train model using actual data
-    import numpy as np
-    from sklearn.linear_model import LinearRegression
-    
     try:
-        # Prepare training data
-        X = df[input_features].values
-        y = df[target].values
+        # Train model using prediction module
+        model, metrics, predictions, y_test, is_classification, scaler = perform_prediction(
+            df, input_features, target, method=method
+        )
         
-        # Remove NaN rows
-        mask = ~(np.isnan(X).any(axis=1) | np.isnan(y))
-        X = X[mask]
-        y = y[mask]
+        # Store model, scaler, metrics, and metadata for later use
+        model_key = f"{method}_{target}_{'_'.join(input_features)}"
+        trained_models[model_key] = {
+            'model': model,
+            'scaler': scaler,
+            'metrics': metrics,
+            'input_features': input_features,
+            'target': target,
+            'method': method,
+            'is_classification': is_classification
+        }
         
-        if len(X) == 0:
-            return jsonify({"status": "error", "message": "No valid data for training"}), 400
+        # Get interpretation
+        interpretation = get_model_interpretation(metrics, input_features)
         
-        # Train model
-        model = LinearRegression()
-        model.fit(X, y)
-        
-        # Calculate training metrics
-        y_pred = model.predict(X)
-        r2_score = model.score(X, y)
-        
-        # Store model (in a real app, you'd save this to disk or cache)
-        # For now, we'll just return success
-        
-        return jsonify({
+        # Build response
+        response = {
             "status": "success",
-            "message": f"Model trained on {len(X)} samples",
-            "r2_score": float(r2_score),
-            "features": input_features,
-            "target": target
-        })
+            "message": f"Model trained successfully using {metrics['method']}",
+            "metrics": metrics,
+            "interpretation": interpretation,
+            "model_key": model_key
+        }
+        
+        return jsonify(response)
+        
     except Exception as e:
         return jsonify({"status": "error", "message": f"Training failed: {str(e)}"}), 400
 
 
-@app.route("/predict", methods=["POST"])
-def predict():
-    """Handle prediction request with input values"""
+@app.route("/analyze", methods=["POST"])
+def analyze():
+    """Handle clustering analysis request"""
     file = request.files.get("csv_file")
     
     if not file:
@@ -203,6 +209,65 @@ def predict():
     if df is None:
         return jsonify({"status": "error", "message": "Invalid CSV file"}), 400
     
+    import json
+    method = request.form.get("method", "")
+    input_features_str = request.form.get("input_features", "[]")
+    
+    try:
+        input_features = json.loads(input_features_str) if input_features_str else []
+    except:
+        return jsonify({"status": "error", "message": "Invalid input format"}), 400
+    
+    # Validate inputs
+    if len(input_features) != 2:
+        return jsonify({"status": "error", "message": "Clustering requires exactly 2 features"}), 400
+    
+    try:
+        # Perform clustering analysis
+        labels, X_original, metrics, model = perform_clustering(
+            df, 
+            input_features, 
+            method=method,
+            n_clusters=3
+        )
+        
+        # Generate cluster summary
+        summary = generate_cluster_summary(df, input_features, labels)
+        
+        # Get AI-powered analysis from Gemini
+        gemini_analysis = analyze_clustering_with_gemini(
+            method=method,
+            features=input_features,
+            metrics=metrics,
+            summary=summary,
+            n_samples=len(labels)
+        )
+        
+        # Format for frontend display
+        formatted_analysis = format_analysis_for_frontend(gemini_analysis)
+        
+        # Build analysis response
+        analysis = {
+            "status": "success",
+            "method": method,
+            "features": input_features,
+            "metrics": metrics,
+            "summary": summary,
+            "n_clusters": metrics.get('n_clusters', 0),
+            "n_samples": len(labels),
+            "ai_analysis": formatted_analysis,
+            "ai_analysis_raw": gemini_analysis
+        }
+        
+        return jsonify(analysis)
+        
+    except Exception as e:
+        return jsonify({"status": "error", "message": f"Analysis failed: {str(e)}"}), 400
+
+
+@app.route("/predict", methods=["POST"])
+def predict():
+    """Handle prediction request with input values using trained model"""
     import json
     method = request.form.get("method", "")
     input_features_str = request.form.get("input_features", "[]")
@@ -219,42 +284,41 @@ def predict():
     if len(input_features) != len(input_values):
         return jsonify({"status": "error", "message": "Input features and values count mismatch"}), 400
     
-    if target not in df.columns:
-        return jsonify({"status": "error", "message": "Target variable not found in CSV"}), 400
+    # Get stored model
+    model_key = f"{method}_{target}_{'_'.join(input_features)}"
     
-    # Make prediction using trained model
-    import numpy as np
-    from sklearn.linear_model import LinearRegression
+    if model_key not in trained_models:
+        return jsonify({"status": "error", "message": "Model not trained yet. Please train first."}), 400
     
     try:
-        # Prepare training data (re-train for now, in production you'd load saved model)
-        X = df[input_features].values
-        y = df[target].values
+        model_data = trained_models[model_key]
+        model = model_data['model']
+        scaler = model_data['scaler']
         
-        # Remove NaN rows
-        mask = ~(np.isnan(X).any(axis=1) | np.isnan(y))
-        X = X[mask]
-        y = y[mask]
+        # Make prediction using stored model
+        prediction = make_single_prediction(model, scaler, input_values)
         
-        if len(X) == 0:
-            return jsonify({"status": "error", "message": "No valid data for prediction"}), 400
-        
-        # Train model (in production, load from cache/session)
-        model = LinearRegression()
-        model.fit(X, y)
-        
-        # Make prediction
-        prediction_input = np.array([input_values]).reshape(1, -1)
-        prediction = model.predict(prediction_input)[0]
-        
-        # Generate updated plot with prediction point
-        plot_path = generate_prediction_plot_with_point(df, input_features, target, method, input_values, prediction)
+        # For visualization, we need to load the CSV again
+        file = request.files.get("csv_file")
+        if file:
+            df = parse_csv(file)
+            if df is not None:
+                # Generate updated plot with prediction point
+                plot_path = generate_prediction_plot_with_point(
+                    df, input_features, target, method, input_values, prediction
+                )
+            else:
+                plot_path = None
+        else:
+            plot_path = None
         
         return jsonify({
             "status": "success",
             "prediction": float(prediction),
-            "plot_path": plot_path
+            "plot_path": plot_path,
+            "is_classification": model_data['is_classification']
         })
+        
     except Exception as e:
         return jsonify({"status": "error", "message": f"Prediction failed: {str(e)}"}), 400
 
@@ -395,7 +459,7 @@ def generate_data_preview(df):
 
 
 def generate_prediction_plot(df, input_features, target, method):
-    """Generate prediction visualization using actual CSV data"""
+    """Generate prediction visualization - shows data and trained model if available"""
     import numpy as np
     
     num_features = len(input_features)
@@ -408,31 +472,76 @@ def generate_prediction_plot(df, input_features, target, method):
     if target not in df.columns:
         return generate_data_preview(df)  # Fallback if target doesn't exist
     
+    # Check if model is already trained
+    model_key = f"{method}_{target}_{'_'.join(input_features)}"
+    y_pred_full = None
+    metrics = None
+    
+    if model_key in trained_models:
+        # Use existing trained model for predictions
+        try:
+            model_data = trained_models[model_key]
+            model = model_data['model']
+            scaler = model_data['scaler']
+            
+            # Get full predictions for all data
+            X_full = df[input_features].values
+            y_full = df[target].values
+            mask = ~(np.isnan(X_full).any(axis=1) | np.isnan(y_full))
+            X_full_clean = X_full[mask]
+            
+            # Scale and predict using stored scaler
+            X_full_scaled = scaler.transform(X_full_clean)
+            y_pred_full = model.predict(X_full_scaled)
+            
+            # Get metrics from stored model (if available)
+            metrics = model_data.get('metrics', None)
+            
+        except Exception as e:
+            # If prediction fails, just show data
+            y_pred_full = None
+            metrics = None
+    
     # Use actual data from CSV
     if num_features == 1:
-        # Single feature: Simple regression line plot using actual data
+        # Single feature: Regression/classification plot with model predictions
         plt.figure(figsize=(7, 5))
         feature = input_features[0]
-        x = df[feature].dropna().values
-        y = df[target].dropna().values
+        x = df[feature].values
+        y = df[target].values
         
         # Align data (remove rows where either is NaN)
         mask = ~(pd.isna(x) | pd.isna(y))
-        x = x[mask]
-        y = y[mask]
+        x_clean = x[mask]
+        y_clean = y[mask]
         
-        if len(x) > 0:
-            plt.scatter(x, y, alpha=0.6, label='Actual Data', color='#3498db', s=50)
-            # Simple linear fit for visualization
-            if len(x) > 1:
-                z = np.polyfit(x, y, 1)
-                p = np.poly1d(z)
-                x_sorted = np.sort(x)
-                plt.plot(x_sorted, p(x_sorted), "g--", linewidth=2, label='Trend Line', alpha=0.5)
+        if len(x_clean) > 0:
+            plt.scatter(x_clean, y_clean, alpha=0.6, label='Actual Data', color='#3498db', s=50)
+            
+            # Plot model predictions if available
+            if y_pred_full is not None and len(y_pred_full) == len(x_clean):
+                # Sort by x for smooth line
+                sort_idx = np.argsort(x_clean)
+                plt.plot(x_clean[sort_idx], y_pred_full[sort_idx], 
+                        'r-', linewidth=2, label=f'{method.replace("_", " ").title()} Fit', alpha=0.7)
         
-        plt.xlabel(feature)
-        plt.ylabel(target)
-        plt.title(f"Prediction: {method.replace('_', ' ').title()}\n{feature} vs {target}")
+        plt.xlabel(feature, fontsize=11, fontweight='bold')
+        plt.ylabel(target, fontsize=11, fontweight='bold')
+        
+        # Build title
+        title = f"{method.replace('_', ' ').title()}\n{feature} → {target}"
+        
+        if metrics:
+            # Model is trained - show metrics
+            if 'test_r2' in metrics:
+                title += f"\nR² = {metrics['test_r2']:.3f}"
+            elif 'test_accuracy' in metrics:
+                title += f"\nAccuracy = {metrics['test_accuracy']:.3f}"
+        else:
+            # Model not trained yet
+            title += "\n⚠️ Model not trained - Click 'Train Model' button"
+        
+        plt.title(title, fontsize=12, fontweight='bold')
         plt.legend()
         plt.grid(True, alpha=0.3)
         
@@ -455,12 +564,24 @@ def generate_prediction_plot(df, input_features, target, method):
         if len(x) > 0:
             # Actual data in blue
             scatter = ax.scatter(x, y, z, c='#3498db', alpha=0.7, s=50, label='Actual Data')
-            ax.set_xlabel(input_features[0])
-            ax.set_ylabel(input_features[1])
-            ax.set_zlabel(target)
+            ax.set_xlabel(input_features[0], fontweight='bold')
+            ax.set_ylabel(input_features[1], fontweight='bold')
+            ax.set_zlabel(target, fontweight='bold')
             ax.legend()
         
-        plt.title(f"Prediction: {method.replace('_', ' ').title()}\n3D: {input_features[0]} vs {input_features[1]} vs {target}")
+        title = f"{method.replace('_', ' ').title()}\n3D: {input_features[0]} + {input_features[1]} → {target}"
+        
+        if metrics:
+            # Model is trained
+            if 'test_r2' in metrics:
+                title += f"\nR² = {metrics['test_r2']:.3f}"
+            elif 'test_accuracy' in metrics:
+                title += f"\nAccuracy = {metrics['test_accuracy']:.3f}"
+        else:
+            # Model not trained yet
+            title += "\n⚠️ Train model first"
+        
+        plt.title(title, fontsize=12, fontweight='bold')
         
     elif num_features == 3:
         # Three features: Show 2D projection with first 2 inputs, output on Y-axis
@@ -482,10 +603,22 @@ def generate_prediction_plot(df, input_features, target, method):
             # X-axis: First input, Y-axis: Output, Color: Second input
             scatter = plt.scatter(x, y, c=z, cmap='Blues', alpha=0.7, s=60)
             plt.colorbar(scatter, label=input_features[1])
-            plt.xlabel(f"{input_features[0]} (X-axis)")
-            plt.ylabel(f"{target} (Y-axis)")
+            plt.xlabel(f"{input_features[0]}", fontweight='bold')
+            plt.ylabel(f"{target}", fontweight='bold')
         
-        plt.title(f"Prediction: {method.replace('_', ' ').title()}\n{input_features[0]} vs {target}\n(Color = {input_features[1]}, {input_features[2]} not shown in 2D)")
+        title = f"{method.replace('_', ' ').title()}\n{input_features[0]} → {target}\n(Color={input_features[1]}, {input_features[2]} in model)"
+        
+        if metrics:
+            # Model is trained
+            if 'test_r2' in metrics:
+                title += f"\nR² = {metrics['test_r2']:.3f}"
+            elif 'test_accuracy' in metrics:
+                title += f"\nAcc = {metrics['test_accuracy']:.3f}"
+        else:
+            # Model not trained yet
+            title += "\n⚠️ Train model first"
+        
+        plt.title(title, fontsize=11, fontweight='bold')
         plt.grid(True, alpha=0.3)
     
     plt.tight_layout()
@@ -495,39 +628,94 @@ def generate_prediction_plot(df, input_features, target, method):
 
 
 def generate_clustering_plot(df, input_features, method):
-    """Generate clustering visualization (always 2D for 2 features)"""
+    """Generate clustering visualization using actual clustering algorithms"""
     import numpy as np
     
-    plt.figure(figsize=(7, 5))
+    # Debug: Log which method is being used
+    print(f"🎨 Generating clustering plot with method: '{method}'")
     
-    if len(input_features) == 2 and all(f in df.columns for f in input_features):
-        x = df[input_features[0]].values
-        y = df[input_features[1]].values
-        # Simulate clusters
-        n = len(x)
-        clusters = np.random.randint(0, 3, n)
-        colors = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6']
-        for i in range(3):
-            mask = clusters == i
-            plt.scatter(x[mask], y[mask], c=colors[i], label=f'Cluster {i+1}', alpha=0.7, s=60)
-        plt.xlabel(input_features[0])
-        plt.ylabel(input_features[1])
-    else:
-        # Placeholder
-        np.random.seed(42)
-        cluster1 = np.random.randn(30, 2) + [2, 2]
-        cluster2 = np.random.randn(30, 2) + [6, 6]
-        cluster3 = np.random.randn(30, 2) + [2, 6]
-        plt.scatter(cluster1[:, 0], cluster1[:, 1], c='#e74c3c', label='Cluster 1', alpha=0.7, s=60)
-        plt.scatter(cluster2[:, 0], cluster2[:, 1], c='#3498db', label='Cluster 2', alpha=0.7, s=60)
-        plt.scatter(cluster3[:, 0], cluster3[:, 1], c='#2ecc71', label='Cluster 3', alpha=0.7, s=60)
-        plt.xlabel(input_features[0] if len(input_features) > 0 else 'Feature 1')
-        plt.ylabel(input_features[1] if len(input_features) > 1 else 'Feature 2')
+    plt.figure(figsize=(8, 6))
     
-    plt.title(f"Clustering: {method.replace('_', ' ').title()}\n2D Cluster Visualization")
-    plt.legend()
-    plt.grid(True, alpha=0.3)
-    plt.tight_layout()
+    # Validate features
+    if len(input_features) != 2:
+        plt.text(0.5, 0.5, 'Clustering requires exactly 2 features', 
+                ha='center', va='center', fontsize=14, color='red')
+        plt.axis('off')
+        plt.savefig("static/uploaded_plot.png", dpi=100, bbox_inches='tight')
+        plt.close()
+        return "/static/uploaded_plot.png"
+    
+    if not all(f in df.columns for f in input_features):
+        plt.text(0.5, 0.5, 'Selected features not found in data', 
+                ha='center', va='center', fontsize=14, color='red')
+        plt.axis('off')
+        plt.savefig("static/uploaded_plot.png", dpi=100, bbox_inches='tight')
+        plt.close()
+        return "/static/uploaded_plot.png"
+    
+    try:
+        # Perform actual clustering
+        labels, X_original, metrics, model = perform_clustering(
+            df, 
+            input_features, 
+            method=method,
+            n_clusters=3  # Default to 3 clusters
+        )
+        
+        # Get unique clusters
+        unique_labels = sorted(set(labels))
+        n_clusters = len([l for l in unique_labels if l != -1])
+        
+        # Color palette
+        colors = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6', 
+                 '#e67e22', '#1abc9c', '#34495e', '#f368e0', '#ff6348']
+        
+        # Plot each cluster
+        for i, label in enumerate(unique_labels):
+            mask = labels == label
+            if label == -1:
+                # Noise points (for DBSCAN)
+                plt.scatter(X_original[mask, 0], X_original[mask, 1], 
+                          c='gray', label='Noise', alpha=0.4, s=30, marker='x')
+            else:
+                plt.scatter(X_original[mask, 0], X_original[mask, 1], 
+                          c=colors[label % len(colors)], 
+                          label=f'Cluster {label+1}', 
+                          alpha=0.7, s=80, edgecolors='black', linewidths=0.5)
+        
+        # Add cluster centers for K-Means
+        if method == 'kmeans' and hasattr(model, 'cluster_centers_'):
+            # Transform centers back to original scale
+            from sklearn.preprocessing import StandardScaler
+            scaler = StandardScaler()
+            scaler.fit(df[input_features].dropna().values)
+            centers = scaler.inverse_transform(model.cluster_centers_)
+            plt.scatter(centers[:, 0], centers[:, 1], 
+                       c='black', marker='*', s=500, 
+                       edgecolors='yellow', linewidths=2,
+                       label='Centroids', zorder=10)
+        
+        plt.xlabel(input_features[0], fontsize=12, fontweight='bold')
+        plt.ylabel(input_features[1], fontsize=12, fontweight='bold')
+        
+        # Title with metrics
+        title = f"{method.replace('_', ' ').title()} Clustering\n"
+        title += f"{n_clusters} Clusters Found"
+        if metrics.get('silhouette_score') is not None:
+            title += f" | Silhouette: {metrics['silhouette_score']:.3f}"
+        
+        plt.title(title, fontsize=13, fontweight='bold', pad=15)
+        plt.legend(loc='best', fontsize=9)
+        plt.grid(True, alpha=0.3, linestyle='--')
+        plt.tight_layout()
+        
+    except Exception as e:
+        # Error handling
+        plt.text(0.5, 0.5, f'Clustering Error:\n{str(e)}', 
+                ha='center', va='center', fontsize=12, color='red',
+                bbox=dict(boxstyle='round', facecolor='white', edgecolor='red'))
+        plt.axis('off')
+    
     plt.savefig("static/uploaded_plot.png", dpi=100, bbox_inches='tight')
     plt.close()
     return "/static/uploaded_plot.png"
