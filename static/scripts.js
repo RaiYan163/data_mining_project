@@ -34,6 +34,9 @@ const secondaryOperations = {
         { value: 'frequent_itemsets', text: 'Frequent Itemsets' },
         { value: 'association_rules', text: 'Association Rules' },
         { value: 'apriori', text: 'Apriori Algorithm' }
+    ],
+    apriori: [
+	    { value: 'apriori', text: 'Apriori'}
     ]
 };
 

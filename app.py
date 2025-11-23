@@ -1,4 +1,6 @@
-from flask import Flask, request, render_template_string, jsonify, send_from_directory
+from flask import Flask, request, render_template_string, jsonify, send_from_directory, render_template
+from itertools import combinations
+import csv
 import pandas as pd
 import matplotlib
 matplotlib.use('Agg')  # Use non-interactive backend to avoid tkinter errors
@@ -8,6 +10,8 @@ from csv_parser import parse_csv
 from clustering import perform_clustering, generate_cluster_summary
 from prediction import perform_prediction, make_single_prediction, get_model_interpretation
 from gemini_analyzer import analyze_clustering_with_gemini, analyze_prediction_with_gemini, format_analysis_for_frontend
+import networkx as nx
+from collections import defaultdict
 
 app = Flask(__name__, static_folder='static')
 
@@ -17,6 +21,177 @@ if not os.path.exists('static'):
 
 # Global storage for trained models (in production, use Redis or database)
 trained_models = {}
+
+def load_transactions_from_parsed_csv(df):
+    # parse_csv returns a DataFrame
+    # df = parse_csv(path)
+
+    # Make sure there is a column named "Items"
+    if "Items" not in df.columns:
+        raise ValueError("CSV must have an 'Items' column")
+
+    transactions = []
+
+    for items_str in df["Items"]:
+        # split space-separated items into a list
+        items = str(items_str).split()
+        transactions.append(items)
+    
+    print(transactions)
+    return transactions
+
+def load_transactions_from_csv(rows):
+    return load_transactions_from_parsed_csv(rows)
+
+    print(type(rows))
+
+    header = rows[0]
+    tid_index = header.index('TID')
+    items_index = header.index("Items")
+
+    transactions = []
+
+    for row in rows[1:]:
+        raw_items = row[items_index]
+
+        items = raw_items.split()
+        transactions.append(items)
+    print(transactions)
+    return transactions
+
+def generate_candidates(freq_sets, k):
+    candidates = []
+    freq_list = list(freq_sets)
+    for i in range(len(freq_list)):
+        for j in range(i+1, len(freq_list)):
+            L1 = sorted(list(freq_list[i]))
+            L2 = sorted(list(freq_list[j]))
+            if L1[:k-2] == L2[:k-2]:
+                candidates.append(frozenset(set(L1) | set(L2)))
+    return candidates
+
+def filter_candidates(T, candidates, minsup):
+    total = len(T)
+    freq_sets = {}
+    for c in candidates:
+        count = sum(1 for t in T if c.issubset(t))
+        support = count / total
+        if support >= minsup:
+            freq_sets[c] = support
+    return freq_sets
+
+def apriori2(transactions, minsup = 0.1):
+    T = list(map(set, transactions))
+    items = {i for t in T for i in t}
+    C1 = [frozenset([i]) for i in items]
+    L1 = filter_candidates(T, C1, minsup)
+
+    freq_itemsets = dict(L1)
+    Lk = L1
+    k = 2
+
+    while Lk:
+        Ck = generate_candidates(Lk.keys(), k)
+        Lk = filter_candidates(T, Ck, minsup)
+        freq_itemsets.update(Lk)
+        k += 1
+    
+    return freq_itemsets
+
+def generate_rules(freq_itemsets, minconf = 0.5, output_path = '/static/apriori.png'):
+    G = nx.DiGraph()
+    level_nodes = defaultdict(list)
+
+    rules = []
+    max_itemset = None
+    max_len = -1
+    for itemset, support in freq_itemsets.items():
+        if len(itemset) < 2:
+            continue
+        if len(itemset) > max_len:
+            max_itemset = itemset
+            max_len = len(itemset)
+    
+    level_nodes = defaultdict(list)
+    root_label = f'{",".join(max_itemset)} => {",".join(frozenset([]))}'
+
+    level_nodes[0].append(root_label)
+    G.add_node(root_label, level = 0)
+
+    st = []
+    st.append((max_itemset, frozenset([])))
+    nodes = set()
+    while len(st) > 0:
+        antecedent, consequent = st.pop()
+        node_label0 = f"{','.join(antecedent)} => {','.join(consequent)}"
+        # if len(consequent) == 0:
+            # node_label += 
+
+        for a in combinations(antecedent, 1):
+            new_ante = antecedent - frozenset(a)
+            new_conseq = consequent | frozenset(a)
+            entire = antecedent | consequent
+
+            supp_a = 0
+            supp_tot = 0
+
+            for i in list(freq_itemsets.keys()):
+                if new_ante <= i:
+                    supp_a += 1
+                if entire <= i:
+                    supp_tot += 1
+
+            supp_a /= len(list(freq_itemsets.keys()))
+            supp_tot /= len(list(freq_itemsets.keys()))
+            
+            if supp_a == 0:
+                supp_a = 1e-9
+
+            conf = supp_tot / supp_a
+
+            if conf >= minconf:
+                # Need to add this to graph.
+                node_label = f"{','.join(new_ante)} => {','.join(new_conseq)}"
+                
+                level = len(new_conseq)
+                if node_label in level_nodes[level]:
+                    pass
+                else:
+                    level_nodes[level].append(node_label)
+                G.add_node(node_label, level=level)
+                G.add_edge(node_label0, node_label)
+                st.append((new_ante, new_conseq))
+             
+    pos = {}
+    y_gap = 1.5
+    xs = []
+    for level, nodes in level_nodes.items():
+        x_gap = 3
+        for i, node in enumerate(nodes):
+            pos[node] = (i * x_gap, -level * y_gap)
+            xs.append(i * x_gap)
+            print(f'node: {node}, pos: {pos[node]}')
+    xs = sorted(xs)
+    n_xs = len(xs)
+
+    center_x = None
+    if n_xs % 2 == 1:
+        center_x = xs[n_xs // 2]
+    else:
+        center_x = (xs[n_xs // 2] + xs[n_xs // 2 + 1])/2
+
+    pos[root_label] = (center_x, 0)
+
+       
+    plt.figure(figsize=(14, 8))
+    nx.draw_networkx_nodes(G, pos, node_size=2000, node_color="lightblue")
+    nx.draw_networkx_labels(G, pos, font_size=10)
+    nx.draw_networkx_edges(G, pos, arrowstyle="->", arrowsize=20)
+    plt.axis("off")
+    plt.tight_layout()
+    plt.savefig(output_path)
+    plt.close()
+
 
 # ---------- PRE-GENERATE PLACEHOLDER DASHBOARD CHARTS ----------
 def generate_placeholder_plots():
@@ -90,6 +265,17 @@ def home():
     return render_template_string(index_html)
 
 
+def apriori(df):
+    transactions = load_transactions_from_csv(df)
+    freq = apriori2(transactions, minsup = 0.2)
+    print(type(freq))
+    print(list(freq.keys()))
+    print(type(list(freq.keys())[0]))
+    output_file = os.path.join('static', 'apriori.png')
+    rules = generate_rules(freq, minconf = 0.1, output_path = output_file)
+
+    return output_file
+
 @app.route("/upload", methods=["POST"])
 def upload():
     file = request.files.get("csv_file")
@@ -121,6 +307,8 @@ def upload():
         plot_path = generate_prediction_plot(df, input_features, target, method)
     elif operation == "clustering":
         plot_path = generate_clustering_plot(df, input_features, method)
+    elif operation == 'apriori':
+        plot_path = apriori(df)
     else:
         # Default data preview
         plot_path = generate_data_preview(df)
