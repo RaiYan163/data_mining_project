@@ -10,6 +10,8 @@ from csv_parser import parse_csv
 from clustering import perform_clustering, generate_cluster_summary
 from prediction import perform_prediction, make_single_prediction, get_model_interpretation
 from gemini_analyzer import analyze_clustering_with_gemini, analyze_prediction_with_gemini, format_analysis_for_frontend
+import networkx as nx
+from collections import defaultdict
 
 app = Flask(__name__, static_folder='static')
 
@@ -20,13 +22,41 @@ if not os.path.exists('static'):
 # Global storage for trained models (in production, use Redis or database)
 trained_models = {}
 
-def load_transactions_from_csv(path):
+def load_transactions_from_parsed_csv(df):
+    # parse_csv returns a DataFrame
+    # df = parse_csv(path)
+
+    # Make sure there is a column named "Items"
+    if "Items" not in df.columns:
+        raise ValueError("CSV must have an 'Items' column")
+
     transactions = []
-    with open(path, 'r', newline = '', encoding='utf-8') as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            items = row["Items"].split()
-            transactions.append(items)
+
+    for items_str in df["Items"]:
+        # split space-separated items into a list
+        items = str(items_str).split()
+        transactions.append(items)
+    
+    print(transactions)
+    return transactions
+
+def load_transactions_from_csv(rows):
+    return load_transactions_from_parsed_csv(rows)
+
+    print(type(rows))
+
+    header = rows[0]
+    tid_index = header.index('TID')
+    items_index = header.index("Items")
+
+    transactions = []
+
+    for row in rows[1:]:
+        raw_items = row[items_index]
+
+        items = raw_items.split()
+        transactions.append(items)
+    print(transactions)
     return transactions
 
 def generate_candidates(freq_sets, k):
@@ -50,22 +80,30 @@ def filter_candidates(T, candidates, minsup):
             freq_sets[c] = support
     return freq_sets
 
-def apriori(transactions, minsup = 0.2):
+def apriori2(transactions, minsup = 0.1):
     T = list(map(set, transactions))
     items = {i for t in T for i in t}
+    print(items)
     C1 = [frozenset([i]) for i in items]
+    print(C1)
     L1 = filter_candidates(T, C1, minsup)
+    print(L1)
 
     freq_itemsets = dict(L1)
+    print(freq_itemsets)
     Lk = L1
     k = 2
 
     while Lk:
+        print(f'k = {k}')
         Ck = generate_candidates(Lk.keys(), k)
         Lk = filter_candidates(T, Ck, minsup)
+        print(f'Ck = {Ck}')
+        print(f'Lk = {Lk}')
         freq_itemsets.update(Lk)
         k += 1
-
+    
+    print(freq_itemsets)
     return freq_itemsets
 
 def generate_rules(freq_itemsets, minconf = 0.5):
@@ -76,14 +114,61 @@ def generate_rules(freq_itemsets, minconf = 0.5):
         for r in range(1, len(itemset)):
             for a in combinations(itemset, r):
                 antecedent = frozenset(a)
-                consequent = itemset - antecendent
-                supp_a = freq_itemsets.get(antecendent, 1e-9)
+                consequent = itemset - antecedent
+                supp_a = freq_itemsets.get(antecedent, 1e-9)
                 confidence = support / supp_a
                 if confidence >= minconf:
                     rules.append((list(antecedent), list(consequent),confidence))
+        print(rules)
         return rules
 
+def generate_apriori_lattice(rules, output_path):
+    """
+    Generates a lattice visualization of Apriori rules.
+    Each node = rule (antecedent => consequent)
+    Levels = size of antecedent
+    Edges = from smaller antecedent rules to larger ones that contain them
+    """
+    G = nx.DiGraph()
+    level_nodes = defaultdict(list)
+
+    # Add nodes and group by level = size of antecedent
+    for antecedent, consequent, conf in rules:
+        node_label = f"{','.join(antecedent)} => {','.join(consequent)}\n({conf:.2f})"
+        level = len(antecedent)
+        level_nodes[level].append(node_label)
+        G.add_node(node_label, level=level)
+
+    # Add edges: connect rule to rules with larger antecedent containing it
+    for level in sorted(level_nodes.keys()):
+        for node in level_nodes[level]:
+            ant_items = set(node.split(" => ")[0].split(","))
+            for next_level in range(level+1, max(level_nodes.keys())+1):
+                for higher_node in level_nodes[next_level]:
+                    higher_ant = set(higher_node.split(" => ")[0].split(","))
+                    if ant_items.issubset(higher_ant):
+                        G.add_edge(node, higher_node)
+
+    # Position nodes by level
+    pos = {}
+    y_gap = 1.5
+    for level, nodes in level_nodes.items():
+        x_gap = 3
+        for i, node in enumerate(nodes):
+            pos[node] = (i * x_gap, -level * y_gap)
+
+    # Draw graph
+    plt.figure(figsize=(14, 8))
+    nx.draw_networkx_nodes(G, pos, node_size=2000, node_color="lightblue")
+    nx.draw_networkx_labels(G, pos, font_size=10)
+    nx.draw_networkx_edges(G, pos, arrowstyle="->", arrowsize=20)
+    plt.axis("off")
+    plt.tight_layout()
+    plt.savefig(output_path)
+    plt.close()
 def generate_graph_png(rules, output_path):
+    generate_apriori_lattice(rules, output_path)
+    return;
     G = nx.DiGraph()
 
     # Add edges
@@ -109,6 +194,76 @@ def generate_graph_png(rules, output_path):
 
     plt.savefig(output_path)
     plt.close()
+
+def generate_lattice_png(rules, output_path):
+    """
+    Generates a lattice of frequent itemsets based on rules.
+    Nodes = itemsets
+    Edges = rules (antecedent -> antecedent ∪ consequent) with confidence labels
+    """
+    G = nx.DiGraph()
+
+    # Add nodes for all itemsets appearing in rules
+    for antecedent, consequent, conf in rules:
+        ant_set = frozenset(antecedent)
+        cons_set = frozenset(consequent)
+        full_set = ant_set | cons_set
+
+        # Node labels as comma-separated items
+        G.add_node(ant_set, label=",".join(antecedent))
+        G.add_node(full_set, label=",".join(list(full_set)))
+
+        # Edge = rule from antecedent to full itemset
+        G.add_edge(ant_set, full_set, weight=conf)
+
+    # Use graphviz layout for hierarchical appearance
+    try:
+        pos = nx.nx_agraph.graphviz_layout(G, prog="dot")
+    except:
+        # fallback to spring layout if pygraphviz not installed
+        pos = nx.spring_layout(G, seed=42)
+
+    plt.figure(figsize=(12, 8))
+
+    # Draw nodes with labels
+    labels = nx.get_node_attributes(G, 'label')
+    nx.draw_networkx_nodes(G, pos, node_size=2000, node_color="lightblue")
+    nx.draw_networkx_labels(G, pos, labels, font_size=10)
+
+    # Draw edges
+    nx.draw_networkx_edges(G, pos, arrowstyle="->", arrowsize=20)
+
+    # Draw edge labels = confidence
+    edge_labels = {(u, v): f"{d['weight']:.2f}" for u, v, d in G.edges(data=True)}
+    nx.draw_networkx_edge_labels(G, pos, edge_labels=edge_labels, font_size=9)
+
+    plt.axis("off")
+    plt.tight_layout()
+    plt.savefig(output_path)
+    plt.close()
+
+"""
+d'ef generate_rule_lattice_png(rules, output_path):
+    G = nx.DiGraph()
+
+    # Each node = full rule string
+    for antecedent, consequent, conf in rules:
+        node_label = f"{','.join(antecedent)} => {','.join(consequent)}\n({conf:.2f})"
+        G.add_node(node_label)
+
+    # Optional: connect nodes if you want subset relationships
+    # For simplicity, here we just visualize all nodes without edges
+    pos = nx.spring_layout(G, seed=42)
+
+    plt.figure(figsize=(12, 8))
+    nx.draw_networkx_nodes(G, pos, node_size=1500, node_color="lightgreen")
+    nx.draw_networkx_labels(G, pos, font_size=10)
+    nx.draw_networkx_edges(G, pos, arrows=True)  # only if you added edges
+    plt.axis("off")
+    plt.tight_layout()
+    plt.savefig(output_path)
+    plt.close()
+"""
 
 # ---------- PRE-GENERATE PLACEHOLDER DASHBOARD CHARTS ----------
 def generate_placeholder_plots():
@@ -182,15 +337,14 @@ def home():
     return render_template_string(index_html)
 
 
-@app.route('/apriori')
-def apriori():
-    transactions = load_transactions()
-    freq = apriori(transactions, minsup = 0.2)
-    rules = generate_rules(freq, minconf = 0.6)
+def apriori(df):
+    transactions = load_transactions_from_csv(df)
+    freq = apriori2(transactions, minsup = 0.2)
+    rules = generate_rules(freq, minconf = 0.1)
 
     output_file = os.path.join('static', 'apriori.png')
     generate_graph_png(rules, output_file)
-    return render_template(index.html)
+    return output_file
 
 @app.route("/upload", methods=["POST"])
 def upload():
@@ -223,6 +377,8 @@ def upload():
         plot_path = generate_prediction_plot(df, input_features, target, method)
     elif operation == "clustering":
         plot_path = generate_clustering_plot(df, input_features, method)
+    elif operation == 'apriori':
+        plot_path = apriori(df)
     else:
         # Default data preview
         plot_path = generate_data_preview(df)
