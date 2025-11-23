@@ -106,21 +106,100 @@ def apriori2(transactions, minsup = 0.1):
     print(freq_itemsets)
     return freq_itemsets
 
-def generate_rules(freq_itemsets, minconf = 0.5):
+def generate_rules(freq_itemsets, minconf = 0.5, output_path = '/static/apriori.png'):
+    G = nx.DiGraph()
+    level_nodes = defaultdict(list)
+
     rules = []
+    max_itemset = None
+    max_len = -1
     for itemset, support in freq_itemsets.items():
         if len(itemset) < 2:
             continue
-        for r in range(1, len(itemset)):
-            for a in combinations(itemset, r):
-                antecedent = frozenset(a)
-                consequent = itemset - antecedent
-                supp_a = freq_itemsets.get(antecedent, 1e-9)
-                confidence = support / supp_a
-                if confidence >= minconf:
-                    rules.append((list(antecedent), list(consequent),confidence))
-        print(rules)
-        return rules
+        if len(itemset) > max_len:
+            max_itemset = itemset
+            max_len = len(itemset)
+    
+    level_nodes = defaultdict(list)
+    root_label = f'{",".join(max_itemset)} => {",".join(frozenset([]))}'
+
+    level_nodes[0].append(root_label)
+    G.add_node(root_label, level = 0)
+
+    st = []
+    st.append((max_itemset, frozenset([])))
+    nodes = set()
+    while len(st) > 0:
+        antecedent, consequent = st.pop()
+        node_label0 = f"{','.join(antecedent)} => {','.join(consequent)}"
+        # if len(consequent) == 0:
+            # node_label += 
+
+        for a in combinations(antecedent, 1):
+            new_ante = antecedent - frozenset(a)
+            new_conseq = consequent | frozenset(a)
+            entire = antecedent | consequent
+
+            supp_a = 0
+            supp_tot = 0
+
+            for i in list(freq_itemsets.keys()):
+                if new_ante <= i:
+                    supp_a += 1
+                if entire <= i:
+                    supp_tot += 1
+
+            supp_a /= len(list(freq_itemsets.keys()))
+            supp_tot /= len(list(freq_itemsets.keys()))
+            
+            if supp_a == 0:
+                supp_a = 1e-9
+
+            conf = supp_tot / supp_a
+
+            if conf >= minconf:
+                # Need to add this to graph.
+                node_label = f"{','.join(new_ante)} => {','.join(new_conseq)}"
+                
+                level = len(new_conseq)
+                if node_label in level_nodes[level]:
+                    pass
+                else:
+                    level_nodes[level].append(node_label)
+                G.add_node(node_label, level=level)
+                G.add_edge(node_label0, node_label)
+                st.append((new_ante, new_conseq))
+             
+    pos = {}
+    y_gap = 1.5
+    xs = []
+    for level, nodes in level_nodes.items():
+        x_gap = 3
+        for i, node in enumerate(nodes):
+            pos[node] = (i * x_gap, -level * y_gap)
+            xs.append(i * x_gap)
+            print(f'node: {node}, pos: {pos[node]}')
+    xs = sorted(xs)
+    n_xs = len(xs)
+
+    center_x = None
+    if n_xs % 2 == 1:
+        center_x = xs[n_xs // 2]
+    else:
+        center_x = (xs[n_xs // 2] + xs[n_xs // 2 + 1])/2
+
+    pos[root_label] = (center_x, 0)
+
+       
+    plt.figure(figsize=(14, 8))
+    nx.draw_networkx_nodes(G, pos, node_size=2000, node_color="lightblue")
+    nx.draw_networkx_labels(G, pos, font_size=10)
+    nx.draw_networkx_edges(G, pos, arrowstyle="->", arrowsize=20)
+    plt.axis("off")
+    plt.tight_layout()
+    plt.savefig(output_path)
+    plt.close()
+
 
 def generate_apriori_lattice(rules, output_path):
     """
@@ -340,10 +419,12 @@ def home():
 def apriori(df):
     transactions = load_transactions_from_csv(df)
     freq = apriori2(transactions, minsup = 0.2)
-    rules = generate_rules(freq, minconf = 0.1)
-
+    print(type(freq))
+    print(list(freq.keys()))
+    print(type(list(freq.keys())[0]))
     output_file = os.path.join('static', 'apriori.png')
-    generate_graph_png(rules, output_file)
+    rules = generate_rules(freq, minconf = 0.1, output_path = output_file)
+
     return output_file
 
 @app.route("/upload", methods=["POST"])
