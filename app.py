@@ -1,4 +1,6 @@
-from flask import Flask, request, render_template_string, jsonify, send_from_directory
+from flask import Flask, request, render_template_string, jsonify, send_from_directory, render_template
+from itertools import combinations
+import csv
 import pandas as pd
 import matplotlib
 matplotlib.use('Agg')  # Use non-interactive backend to avoid tkinter errors
@@ -17,6 +19,96 @@ if not os.path.exists('static'):
 
 # Global storage for trained models (in production, use Redis or database)
 trained_models = {}
+
+def load_transactions_from_csv(path):
+    transactions = []
+    with open(path, 'r', newline = '', encoding='utf-8') as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            items = row["Items"].split()
+            transactions.append(items)
+    return transactions
+
+def generate_candidates(freq_sets, k):
+    candidates = []
+    freq_list = list(freq_sets)
+    for i in range(len(freq_list)):
+        for j in range(i+1, len(freq_list)):
+            L1 = sorted(list(freq_list[i]))
+            L2 = sorted(list(freq_list[j]))
+            if L1[:k-2] == L2[:k-2]:
+                candidates.append(frozenset(set(L1) | set(L2)))
+    return candidates
+
+def filter_candidates(T, candidates, minsup):
+    total = len(T)
+    freq_sets = {}
+    for c in candidates:
+        count = sum(1 for t in T if c.issubset(t))
+        support = count / total
+        if support >= minsup:
+            freq_sets[c] = support
+    return freq_sets
+
+def apriori(transactions, minsup = 0.2):
+    T = list(map(set, transactions))
+    items = {i for t in T for i in t}
+    C1 = [frozenset([i]) for i in items]
+    L1 = filter_candidates(T, C1, minsup)
+
+    freq_itemsets = dict(L1)
+    Lk = L1
+    k = 2
+
+    while Lk:
+        Ck = generate_candidates(Lk.keys(), k)
+        Lk = filter_candidates(T, Ck, minsup)
+        freq_itemsets.update(Lk)
+        k += 1
+
+    return freq_itemsets
+
+def generate_rules(freq_itemsets, minconf = 0.5):
+    rules = []
+    for itemset, support in freq_itemsets.items():
+        if len(itemset) < 2:
+            continue
+        for r in range(1, len(itemset)):
+            for a in combinations(itemset, r):
+                antecedent = frozenset(a)
+                consequent = itemset - antecendent
+                supp_a = freq_itemsets.get(antecendent, 1e-9)
+                confidence = support / supp_a
+                if confidence >= minconf:
+                    rules.append((list(antecedent), list(consequent),confidence))
+        return rules
+
+def generate_graph_png(rules, output_path):
+    G = nx.DiGraph()
+
+    # Add edges
+    for antecedent, consequent, conf in rules:
+        for a in antecedent:
+            for c in consequent:
+                G.add_edge(a, c, weight=conf)
+
+    plt.figure(figsize=(10, 6))
+    pos = nx.spring_layout(G, seed=42)
+
+    # Draw nodes & edges
+    nx.draw_networkx_nodes(G, pos, node_size=1000, node_color="lightblue")
+    nx.draw_networkx_edges(G, pos, arrowstyle="->", arrowsize=20)
+    nx.draw_networkx_labels(G, pos, font_size=10)
+
+    # Edge labels = confidence
+    edge_labels = {(u, v): f"{d['weight']:.2f}" for u, v, d in G.edges(data=True)}
+    nx.draw_networkx_edge_labels(G, pos, edge_labels=edge_labels)
+
+    plt.axis("off")
+    plt.tight_layout()
+
+    plt.savefig(output_path)
+    plt.close()
 
 # ---------- PRE-GENERATE PLACEHOLDER DASHBOARD CHARTS ----------
 def generate_placeholder_plots():
@@ -89,6 +181,16 @@ with open("index.html", "r", encoding="utf-8") as f:
 def home():
     return render_template_string(index_html)
 
+
+@app.route('/apriori')
+def apriori():
+    transactions = load_transactions()
+    freq = apriori(transactions, minsup = 0.2)
+    rules = generate_rules(freq, minconf = 0.6)
+
+    output_file = os.path.join('static', 'apriori.png')
+    generate_graph_png(rules, output_file)
+    return render_template(index.html)
 
 @app.route("/upload", methods=["POST"])
 def upload():
